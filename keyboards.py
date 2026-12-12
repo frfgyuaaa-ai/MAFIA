@@ -32,3 +32,12 @@ def vote_kb(chat_id: int, players: Iterable[Player], counts: Counter) -> InlineK
         b.button(text=label, callback_data=f"vote:{chat_id}:{p.user_id}")
     b.adjust(2)
     return b.as_markup()
+
+
+def open_bot_kb(bot_username: str) -> InlineKeyboardMarkup:
+    """O'yin boshlanganda guruhda chiqadi: botning shaxsiy chatiga olib boradi."""
+    import texts
+
+    b = InlineKeyboardBuilder()
+    b.button(text=texts.OPEN_BOT_BUTTON, url=f"https://t.me/{bot_username}")
+    return b.as_markup()

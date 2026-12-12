@@ -1,6 +1,8 @@
 """Barcha o'zbekcha matnlar bir joyda."""
 from __future__ import annotations
 
+from collections import Counter
+
 import config
 from game_logic import Game, NightResult, Player, Role, Winner
 
@@ -15,34 +17,55 @@ ROLE_DESCRIPTIONS = {
     Role.MAFIA: "Vazifangiz: har tuni bitta o'yinchini otish. Kunduzi o'zingizni tinch aholidek tutib, osilishdan qoching.",
     Role.DOCTOR: "Vazifangiz: har tuni bitta o'yinchini (o'zingizni ham) davolash. Bir odamni ketma-ket ikki kecha davolay olmaysiz.",
     Role.DETECTIVE: "Vazifangiz: har tuni bitta o'yinchini tekshirish va uning Mafiya yoki Tinch aholi ekanini bilish.",
-    Role.CIVILIAN: "Vazifangiz: kunduzi muhokamada qatnashib, mafiyani topish va osish uchun ovoz berish.",
+    Role.CIVILIAN: "Vazifangiz: tongda muhokamada qatnashib, mafiyani topish va osish uchun ovoz berish.",
 }
 
 # ---------- Umumiy ----------
 WELCOME = (
     "👋 Salom! Men <b>Mafiya</b> o'yini botiman.\n\n"
-    "Meni guruhga qo'shing (imkon bo'lsa admin qiling) va guruhda "
-    "<code>/game</code> buyrug'ini yuboring."
+    "<b>Qanday o'ynaladi:</b>\n"
+    "1️⃣ Meni guruhga qo'shing va admin qiling\n"
+    "2️⃣ Guruhda <code>/game</code> yuboring — o'yin yaratiladi\n"
+    "3️⃣ O'yinchilar «O'yinga qo'shilish» tugmasini bosadi\n"
+    "4️⃣ Boshlovchi «O'yinni boshlash»ni bosadi\n"
+    "5️⃣ Rolingiz shu chatga yuboriladi — tunda ham shu yerda tanlov qilasiz\n\n"
+    "Siz bu chatni ochganingiz uchun endi o'yinga qo'shila olasiz. 👍"
+)
+GROUP_WELCOME = (
+    "👋 Salom! Men <b>Mafiya</b> o'yini botiman.\n\n"
+    "Ishlashim uchun:\n"
+    "1️⃣ Meni <b>admin</b> qiling (o'lganlarning xabarlarini o'chirish uchun)\n"
+    "2️⃣ Har bir o'yinchi menga shaxsiy chatda <b>/start</b> bossin\n"
+    "3️⃣ <code>/game</code> yuboring — o'yin yaratiladi"
 )
 GROUP_ONLY = "Bu buyruq faqat guruhlarda ishlaydi."
-GAME_EXISTS = "Bu guruhda o'yin allaqachon mavjud. To'xtatish uchun: /stop_mafia"
+GAME_EXISTS = "Bu guruhda o'yin allaqachon mavjud. Boshlovchi to'xtatishi mumkin: /stop_mafia"
 NO_GAME = "Bu guruhda faol o'yin yo'q."
-ONLY_ADMIN = "Faqat o'yin yaratuvchisi yoki guruh adminlari bunday qila oladi."
+ONLY_HOST_START = "Faqat o'yinni yaratgan odam (boshlovchi) o'yinni boshlay oladi."
+ONLY_HOST_STOP = "Faqat o'yinni boshlagan odam (boshlovchi) o'yinni to'xtata oladi."
+NEED_PLAYER = "❗ Avval kamida bitta o'yinchi qo'shilishi kerak."
 NOT_ENOUGH = f"❗ O'yinni boshlash uchun kamida {config.MIN_PLAYERS} ta o'yinchi kerak."
 LOBBY_EXPIRED = "⌛ Ro'yxatdan o'tish vaqti tugadi, o'yin bekor qilindi."
-GAME_STOPPED = "🛑 O'yin to'xtatildi."
+GAME_STOPPED = "🛑 O'yin boshlovchi tomonidan to'xtatildi."
 ERROR = "⚠️ Kutilmagan xatolik yuz berdi, o'yin to'xtatildi."
 STARTING = "🎬 <b>O'yin boshlanmoqda...</b>\nRollar shaxsiy xabarlarda yuborilmoqda."
 JOIN_NOT_FOUND = "Bu o'yin topilmadi yoki ro'yxatdan o'tish yakunlangan."
 DEAD_WARNING = "🤫 {mention}, o'lganlar gapira olmaydi! Xabaringiz o'chirildi."
+OPEN_BOT_BUTTON = "🤖 Botga o'tish — rolimni bilish"
 
 
 def lobby_text(game: Game) -> str:
     lines = [
         "🎭 <b>MAFIYA O'YINI</b>",
+        f"👑 Boshlovchi: <b>{_esc(game.creator_name)}</b>",
         "",
-        "Qo'shilish uchun pastdagi tugmani bosing.",
-        f"Kamida <b>{config.MIN_PLAYERS}</b> ta, ko'pi bilan {config.MAX_PLAYERS} ta o'yinchi.",
+        "<b>Qo'shilish tartibi:</b>",
+        "1️⃣ Botga shaxsiy chatda /start bosing (bosmagan bo'lsangiz, tugma o'zi botga olib boradi)",
+        "2️⃣ Pastdagi «O'yinga qo'shilish» tugmasini bosing",
+        "3️⃣ O'yin boshlangach, botdan rolingizni bilib oling",
+        "",
+        f"Kamida <b>{config.MIN_PLAYERS}</b> ta, ko'pi bilan {config.MAX_PLAYERS} ta o'yinchi. "
+        "O'yinni faqat boshlovchi boshlay va to'xtata oladi.",
         "",
         f"👥 <b>O'yinchilar ({len(game.players)}):</b>",
     ]
@@ -50,11 +73,19 @@ def lobby_text(game: Game) -> str:
         lines += [f"{i}. {p.mention}" for i, p in enumerate(game.players.values(), 1)]
     else:
         lines.append("— hozircha hech kim yo'q —")
+    if config.BOTS_ENABLED and config.BOTS_DISCLOSURE:
+        lines += ["", "ℹ️ O'yinchilar yetishmasa, bo'sh o'rinlar bot o'yinchilar bilan to'ldiriladi."]
     return "\n".join(lines)
 
 
+def _esc(s: str) -> str:
+    from html import escape
+
+    return escape(s)
+
+
 def joined_dm(chat_title: str | None) -> str:
-    where = f"<b>{chat_title}</b> guruhidagi" if chat_title else "guruhdagi"
+    where = f"<b>{_esc(chat_title)}</b> guruhidagi" if chat_title else "guruhdagi"
     return f"✅ Siz {where} Mafiya o'yiniga qo'shildingiz.\nO'yin boshlanganda rolingiz shu yerga yuboriladi."
 
 
@@ -72,13 +103,16 @@ def role_message(player: Player, game: Game) -> str:
 
 
 def game_started(game: Game) -> str:
-    n = len(game.players)
-    mafia = sum(1 for p in game.players.values() if p.role == Role.MAFIA)
-    civ = n - mafia - 2
+    c = Counter(p.role for p in game.players.values())
+    roster = "\n".join(f"{i}. {p.mention}" for i, p in enumerate(game.players.values(), 1))
     return (
-        f"🎬 <b>O'yin boshlandi!</b> Ishtirokchilar: {n} kishi\n\n"
-        f"🔫 Mafiya: {mafia}\n👨‍⚕️ Doktor: 1\n🕵️ Detektiv: 1\n👤 Tinch aholi: {civ}\n\n"
-        "Rollar shaxsiy xabarlarda yuborildi. Botning shaxsiy chatini tekshiring!"
+        f"🎬 <b>O'yin boshlandi!</b> Ishtirokchilar: {len(game.players)} kishi\n\n"
+        f"👥 <b>O'yinchilar:</b>\n{roster}\n\n"
+        f"🔫 Mafiya: {c[Role.MAFIA]}\n"
+        f"👨‍⚕️ Doktor: {c[Role.DOCTOR]}\n"
+        f"🕵️ Detektiv: {c[Role.DETECTIVE]}\n"
+        f"👤 Tinch aholi: {c[Role.CIVILIAN]}\n\n"
+        "🎭 Rolingizni bilish uchun pastdagi tugma orqali botga o'ting."
     )
 
 
@@ -87,7 +121,7 @@ def night_started(day: int) -> str:
     return (
         f"🌙 <b>{day}-tun boshlandi.</b>\n\n"
         "Tun boshlandi, shahar uyquga ketdi...\n"
-        f"Maxsus rollar shaxsiy xabarlarda tanlov qilmoqda ({config.NIGHT_SECONDS} soniya)."
+        f"Mafiya, Doktor va Detektiv shaxsiy chatda tanlov qilmoqda ({config.NIGHT_SECONDS} soniya)."
     )
 
 
@@ -102,8 +136,9 @@ def night_prompt(player: Player, game: Game) -> str:
         return text
     if player.role == Role.DOCTOR:
         text = f"🌙 <b>Tun!</b> Kimni davolaysiz? ({sec} soniya)"
-        if game.last_healed is not None and game.last_healed in game.players:
-            text += f"\n⚠️ {game.players[game.last_healed].name}ni bu kecha davolay olmaysiz."
+        last = game.last_healed.get(player.user_id)
+        if last is not None and last in game.players:
+            text += f"\n⚠️ {game.players[last].name}ni bu kecha davolay olmaysiz."
         return text
     return f"🌙 <b>Tun!</b> Kimni tekshirasiz? ({sec} soniya)"
 
@@ -124,12 +159,12 @@ def morning(result: NightResult) -> str:
     return f"☀️ <b>Tong otdi!</b>\n\n{body}"
 
 
-# ---------- Kun ----------
+# ---------- Tong ----------
 def discussion(game: Game) -> str:
     alive = "\n".join(f"• {p.mention}" for p in game.alive_players())
     return (
         f"💬 <b>Muhokama boshlandi</b> ({config.DISCUSSION_SECONDS} soniya)\n\n"
-        "Mafiya kim ekanini toping!\n\n"
+        "Mafiya kim ekanini toping! Muhokamadan so'ng ovoz berasiz.\n\n"
         f"<b>Tirik o'yinchilar ({len(game.alive_players())}):</b>\n{alive}"
     )
 

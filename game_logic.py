@@ -38,12 +38,31 @@ class Winner(str, Enum):
     MAFIA = "mafia"
 
 
+def role_distribution(n: int) -> tuple[int, int, int]:
+    """O'yinchilar soniga qarab (mafiya, doktor, detektiv) sonini qaytaradi.
+    Qolganlari tinch aholi.
+
+      5-6   -> 1 mafiya, 1 doktor, 1 detektiv
+      7-11  -> 2 mafiya, 1 doktor, 1 detektiv
+      12-15 -> 3 mafiya, 2 doktor, 2 detektiv
+      16-20 -> 4 mafiya, 3 doktor, 3 detektiv
+    """
+    if n <= 6:
+        return 1, 1, 1
+    if n <= 11:
+        return 2, 1, 1
+    if n <= 15:
+        return 3, 2, 2
+    return 4, 3, 3
+
+
 @dataclass
 class Player:
     user_id: int
     full_name: str
     role: Role = Role.CIVILIAN
     alive: bool = True
+    is_bot: bool = False
 
     @property
     def name(self) -> str:
@@ -51,7 +70,8 @@ class Player:
 
     @property
     def mention(self) -> str:
-        return f'<a href="tg://user?id={self.user_id}">{escape(self.full_name)}</a>'
+        # Hamma o'yinchi bir xil ko'rinishda chiqishi uchun oddiy qalin matn
+        return f"<b>{escape(self.full_name)}</b>"
 
 
 @dataclass
@@ -65,17 +85,18 @@ class NightResult:
 class Game:
     chat_id: int
     creator_id: int
+    creator_name: str = ""
     players: dict[int, Player] = field(default_factory=dict)
     phase: Phase = Phase.LOBBY
     day_number: int = 0
     lobby_message_id: Optional[int] = None
 
-    # Tun holati
-    last_healed: Optional[int] = None
-    mafia_votes: dict[int, int] = field(default_factory=dict)
-    doctor_target: Optional[int] = None
-    detective_target: Optional[int] = None
-    night_messages: dict[int, int] = field(default_factory=dict)  # user_id -> DM message_id
+    # Tun holati (bir nechta doktor/detektiv bo'lishi mumkin)
+    last_healed: dict[int, int] = field(default_factory=dict)      # doktor -> kecha davolagan odami
+    mafia_votes: dict[int, int] = field(default_factory=dict)      # mafiya -> nishon
+    doctor_targets: dict[int, int] = field(default_factory=dict)   # doktor -> davolanuvchi
+    detective_targets: dict[int, int] = field(default_factory=dict)
+    night_messages: dict[int, int] = field(default_factory=dict)   # user_id -> DM message_id
     night_done: asyncio.Event = field(default_factory=asyncio.Event)
 
     # Ovoz berish holati
@@ -95,13 +116,18 @@ class Game:
     def alive_with_role(self, role: Role) -> list[Player]:
         return [p for p in self.alive_players() if p.role == role]
 
+    def alive_humans(self) -> list[Player]:
+        return [p for p in self.alive_players() if not p.is_bot]
+
     def assign_roles(self) -> None:
         n = len(self.players)
-        mafia_count = 1 if n <= 6 else 2 if n <= 9 else 3
+        mafia, doctors, detectives = role_distribution(n)
+        civilians = max(0, n - mafia - doctors - detectives)
         roles = (
-            [Role.MAFIA] * mafia_count
-            + [Role.DOCTOR, Role.DETECTIVE]
-            + [Role.CIVILIAN] * (n - mafia_count - 2)
+            [Role.MAFIA] * mafia
+            + [Role.DOCTOR] * doctors
+            + [Role.DETECTIVE] * detectives
+            + [Role.CIVILIAN] * civilians
         )
         random.shuffle(roles)
         for player, role in zip(self.players.values(), roles):
@@ -110,8 +136,8 @@ class Game:
     # ---------- Tun ----------
     def reset_night(self) -> None:
         self.mafia_votes = {}
-        self.doctor_target = None
-        self.detective_target = None
+        self.doctor_targets = {}
+        self.detective_targets = {}
         self.night_messages = {}
         self.night_done = asyncio.Event()
 
@@ -137,19 +163,19 @@ class Game:
         elif action == ACTION_HEAL:
             if player.role != Role.DOCTOR:
                 return "Sizda bunday imkoniyat yo'q."
-            if self.doctor_target is not None:
+            if user_id in self.doctor_targets:
                 return "Siz allaqachon tanlov qilgansiz."
-            if target_id == self.last_healed:
+            if target_id == self.last_healed.get(user_id):
                 return "Bu o'yinchini ketma-ket ikki kecha davolay olmaysiz."
-            self.doctor_target = target_id
+            self.doctor_targets[user_id] = target_id
         elif action == ACTION_CHECK:
             if player.role != Role.DETECTIVE:
                 return "Sizda bunday imkoniyat yo'q."
-            if self.detective_target is not None:
+            if user_id in self.detective_targets:
                 return "Siz allaqachon tanlov qilgansiz."
             if target_id == user_id:
                 return "O'zingizni tekshira olmaysiz."
-            self.detective_target = target_id
+            self.detective_targets[user_id] = target_id
         else:
             return "Noma'lum harakat."
 
@@ -158,13 +184,11 @@ class Game:
         return None
 
     def all_night_actions_done(self) -> bool:
-        if any(m.user_id not in self.mafia_votes for m in self.alive_with_role(Role.MAFIA)):
-            return False
-        if self.alive_with_role(Role.DOCTOR) and self.doctor_target is None:
-            return False
-        if self.alive_with_role(Role.DETECTIVE) and self.detective_target is None:
-            return False
-        return True
+        return (
+            all(p.user_id in self.mafia_votes for p in self.alive_with_role(Role.MAFIA))
+            and all(p.user_id in self.doctor_targets for p in self.alive_with_role(Role.DOCTOR))
+            and all(p.user_id in self.detective_targets for p in self.alive_with_role(Role.DETECTIVE))
+        )
 
     def resolve_night(self) -> NightResult:
         target_id: Optional[int] = None
@@ -173,13 +197,14 @@ class Game:
             top = max(counts.values())
             target_id = random.choice([t for t, c in counts.items() if c == top])
 
-        healed = self.doctor_target
-        self.last_healed = healed  # doktor tun o'tkazib yuborsa, cheklov bekor bo'ladi
+        healed = set(self.doctor_targets.values())
+        # Tun o'tkazib yuborgan doktorning cheklovi bekor bo'ladi
+        self.last_healed = dict(self.doctor_targets)
 
         target = self.players.get(target_id) if target_id is not None else None
         killed, saved = None, False
         if target:
-            if healed == target_id:
+            if target_id in healed:
                 saved = True
             else:
                 target.alive = False
@@ -247,8 +272,8 @@ class GameManager:
     def get(self, chat_id: int) -> Optional[Game]:
         return self.games.get(chat_id)
 
-    def create(self, chat_id: int, creator_id: int) -> Game:
-        game = Game(chat_id=chat_id, creator_id=creator_id)
+    def create(self, chat_id: int, creator_id: int, creator_name: str = "") -> Game:
+        game = Game(chat_id=chat_id, creator_id=creator_id, creator_name=creator_name)
         self.games[chat_id] = game
         return game
 

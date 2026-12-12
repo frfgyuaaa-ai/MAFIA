@@ -32,7 +32,7 @@ async def on_night_action(call: CallbackQuery, bot: Bot) -> None:
     if action == ACTION_KILL:
         text = f"🔫 Siz {target.name}ni otishni tanladingiz."
         for mate in game.alive_with_role(Role.MAFIA):
-            if mate.user_id != uid:
+            if mate.user_id != uid and not mate.is_bot:
                 await safe_send(bot, mate.user_id, f"🔫 Sherigingiz {player.name} {target.name}ni tanladi.")
     elif action == ACTION_HEAL:
         text = f"💊 Siz {target.name}ni davolashni tanladingiz."

@@ -1,15 +1,24 @@
-"""Ro'yxatdan o'tish: /game, qo'shilish, boshlash, deep-link, to'xtatish."""
+"""Ro'yxatdan o'tish: /game, qo'shilish, boshlash (faqat boshlovchi), to'xtatish, deep-link."""
 import asyncio
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, Message
+from aiogram.filters import (
+    ADMINISTRATOR,
+    IS_NOT_MEMBER,
+    MEMBER,
+    ChatMemberUpdatedFilter,
+    Command,
+    CommandObject,
+    CommandStart,
+)
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
+import bot_players
 import config
 import keyboards
 import texts
-from game_flow import lobby_timeout, run_game, safe_edit, update_lobby
+from game_flow import lobby_timeout, run_game, safe_edit, safe_send, update_lobby
 from game_logic import Game, Phase, manager
 
 router = Router(name="lobby")
@@ -17,14 +26,23 @@ GROUP = F.chat.type.in_({"group", "supergroup"})
 PRIVATE = F.chat.type == "private"
 
 
-async def _is_creator_or_admin(bot: Bot, game: Game, user_id: int) -> bool:
+async def _can_stop(bot: Bot, game: Game, user_id: int) -> bool:
+    """To'xtatish: faqat boshlovchi (ADMINS_CAN_STOP yoqilgan bo'lsa, adminlar ham)."""
     if user_id == game.creator_id:
         return True
+    if not config.ADMINS_CAN_STOP:
+        return False
     try:
         member = await bot.get_chat_member(game.chat_id, user_id)
     except (TelegramBadRequest, TelegramForbiddenError):
         return False
     return member.status in ("creator", "administrator")
+
+
+# ---------- Bot guruhga qo'shilganda ----------
+@router.my_chat_member(ChatMemberUpdatedFilter(IS_NOT_MEMBER >> (MEMBER | ADMINISTRATOR)), GROUP)
+async def bot_added_to_group(event: ChatMemberUpdated, bot: Bot) -> None:
+    await safe_send(bot, event.chat.id, texts.GROUP_WELCOME)
 
 
 # ---------- Buyruqlar ----------
@@ -33,7 +51,7 @@ async def cmd_game(message: Message, bot: Bot) -> None:
     if manager.get(message.chat.id):
         await message.reply(texts.GAME_EXISTS)
         return
-    game = manager.create(message.chat.id, message.from_user.id)
+    game = manager.create(message.chat.id, message.from_user.id, message.from_user.full_name)
     msg = await message.answer(texts.lobby_text(game), reply_markup=keyboards.lobby_kb(game.chat_id))
     game.lobby_message_id = msg.message_id
     game.lobby_task = asyncio.create_task(lobby_timeout(bot, game))
@@ -50,8 +68,8 @@ async def cmd_stop(message: Message, bot: Bot) -> None:
     if not game:
         await message.reply(texts.NO_GAME)
         return
-    if not await _is_creator_or_admin(bot, game, message.from_user.id):
-        await message.reply(texts.ONLY_ADMIN)
+    if not await _can_stop(bot, game, message.from_user.id):
+        await message.reply(texts.ONLY_HOST_STOP)
         return
     was_lobby = game.phase == Phase.LOBBY
     game.phase = Phase.ENDED
@@ -139,15 +157,20 @@ async def cb_start(call: CallbackQuery, bot: Bot) -> None:
     if not game or game.phase != Phase.LOBBY:
         await call.answer("O'yin allaqachon boshlangan yoki bekor qilingan.", show_alert=True)
         return
-    if not await _is_creator_or_admin(bot, game, call.from_user.id):
-        await call.answer(texts.ONLY_ADMIN, show_alert=True)
+    if call.from_user.id != game.creator_id:  # faqat boshlovchi
+        await call.answer(texts.ONLY_HOST_START, show_alert=True)
         return
-    if len(game.players) < config.MIN_PLAYERS:
+    if not game.players:
+        await call.answer(texts.NEED_PLAYER, show_alert=True)
+        return
+    if len(game.players) < config.MIN_PLAYERS and not config.BOTS_ENABLED:
         await call.answer(texts.NOT_ENOUGH, show_alert=True)
         return
 
     await call.answer()
     game.phase = Phase.STARTING
+    if config.BOTS_ENABLED and len(game.players) < config.MIN_PLAYERS:
+        bot_players.add_bots(game, config.MIN_PLAYERS - len(game.players))
     if game.lobby_task and not game.lobby_task.done():
         game.lobby_task.cancel()
     if game.lobby_message_id:
